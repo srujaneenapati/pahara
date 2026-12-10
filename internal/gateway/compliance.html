@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pahara · AI processing compliance report</title>
+<style>
+  :root { --ink:#1d1d1f; --muted:#5f5f66; --line:#dcdcd6; --bg:#fff; --soft:#f6f6f3; --good:#2d6a4f; --bad:#b5651d; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--soft); }
+  .bar { display:flex; gap:10px; align-items:center; padding:14px 24px; background:#fff; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  .bar input, .bar select, .bar button { font:inherit; padding:6px 10px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  .bar button { background:var(--good); color:#fff; border:none; cursor:pointer; }
+  #msg { color:var(--bad); }
+  main { max-width:900px; margin:24px auto; background:var(--bg); padding:40px 48px; border:1px solid var(--line); border-radius:6px; }
+  h1 { font-size:22px; margin:0 0 4px; letter-spacing:-.01em; }
+  h2 { font-size:15px; margin:30px 0 10px; padding-bottom:6px; border-bottom:1px solid var(--line); }
+  .sub { color:var(--muted); margin:0 0 20px; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; margin:6px 0 4px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:500; font-size:12px; }
+  td.n { text-align:right; }
+  .ok { color:var(--good); font-weight:600; }
+  .warn { color:var(--bad); font-weight:600; }
+  .kv td:first-child { color:var(--muted); width:40%; }
+  .note { color:var(--muted); font-size:12px; }
+  .empty { color:var(--muted); }
+  @media print { .bar { display:none; } body { background:#fff; } main { border:none; margin:0; max-width:none; padding:0; } }
+</style>
+</head>
+<body>
+<div class="bar">
+  <b>Compliance report</b>
+  <select id="days"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option><option value="365">365 days</option></select>
+  <input id="key" type="password" placeholder="admin key" autocomplete="off">
+  <button id="load">Generate</button>
+  <button id="print" style="background:#555">Print / save as PDF</button>
+  <a href="/admin/dashboard">Dashboard</a>
+  <span id="msg"></span>
+</div>
+<main id="out"><p class="empty">Enter the admin key and choose a period. The report is built from the tamper-evident audit log; the key stays in this tab.</p></main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const int = v => Number(v || 0).toLocaleString("en-IN");
+try { $("#key").value = sessionStorage.getItem("paharaAdmin") || ""; } catch (e) {}
+const kv = rows => `<table class="kv">${rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join("")}</table>`;
+const counts = (o, label) => {
+  const e = Object.entries(o || {}).sort((a, b) => b[1] - a[1]);
+  return e.length ? `<table><tr><th>${label}</th><th style="text-align:right">Count</th></tr>${e.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="n">${int(v)}</td></tr>`).join("")}</table>` : `<p class="empty">None in this period.</p>`;
+};
+
+async function load() {
+  const key = $("#key").value.trim();
+  try { sessionStorage.setItem("paharaAdmin", key); } catch (e) {}
+  $("#msg").textContent = "";
+  const r = await fetch("/admin/compliance?days=" + $("#days").value, { headers: { Authorization: "Bearer " + key } });
+  if (!r.ok) { $("#msg").textContent = r.status === 401 ? "Wrong admin key" : "Error " + r.status; return; }
+  const d = await r.json(), s = d.summary, ai = d.audit_integrity, ret = d.retention;
+  const det = d.name_address_detector;
+  const controls = Object.entries(d.controls).map(([name, c]) => `<tr><td><b>${esc(name)}</b><br><span class="note">teams: ${esc((d.policies_by_team[name] || []).join(", ") || "none")}</span></td>
+     <td>Default: ${esc(c.default_action)}<br>Blocked: ${esc(c.blocked_types.join(", ") || "none")}<br>Sent unredacted (allowed): ${esc(c.allowed_types.join(", ") || "none")}<br>
+     Names/addresses model: ${esc(c.name_address_model)}<br>Prompt injection: ${esc(c.prompt_injection || "off")}<br>
+     Tool-call rules: ${esc((c.tool_rules || []).join("; ") || "none")}<br>Reply cache: ${c.cache ? "on (redacted entries only)" : "off"}</td></tr>`).join("");
+  const teams = (d.teams || []).map(t => `<tr><td>${esc(t.team)}</td><td class="n">${int(t.requests)}</td><td class="n">${int(t.requests_with_personal_data)}</td>
+     <td>${esc(Object.entries(t.detections).sort((a,b)=>b[1]-a[1]).map(([k,v]) => k + " " + v).join(", ") || "none")}</td><td class="n">${int(t.blocked)}</td>
+     <td>${esc(Object.keys(t.models).join(", "))}</td></tr>`).join("");
+  $("#out").innerHTML = `
+    <h1>AI processing compliance report</h1>
+    <p class="sub">Generated ${esc(d.generated_at)} · last ${d.period_days} days · source: Pahara audit log</p>
+
+    <h2>1. Summary</h2>
+    ${kv([["AI requests", int(s.requests)], ["Requests containing personal data", int(s.requests_with_personal_data)],
+          ["Personal-data values detected and handled", int(Object.values(s.detections_by_type).reduce((a, b) => a + b, 0))],
+          ["Requests blocked", int(Object.entries(s.outcomes).filter(([k]) => k.startsWith("blocked")).reduce((a, [, v]) => a + v, 0))],
+          ["Data-principal lookups performed", int(s.data_principal_lookups)]])}
+
+    <h2>2. Audit-log integrity</h2>
+    ${kv([["Hash chain", ai.intact ? '<span class="ok">Intact</span>' : '<span class="warn">BROKEN: ' + esc(ai.error) + '</span>'],
+          ["Records verified", int(ai.records)], ["First / last record in period", esc(d.period.first_record || "–") + " / " + esc(d.period.last_record || "–")]])}
+    <p class="note">${esc(d.stored_data)}</p>
+
+    <h2>3. Personal data processed, by type</h2>
+    ${counts(s.detections_by_type, "Type")}
+
+    <h2>4. Processing by team</h2>
+    ${teams ? `<table><tr><th>Team</th><th>Requests</th><th>With personal data</th><th>Types</th><th>Blocked</th><th>Provider / model</th></tr>${teams}</table>` : '<p class="empty">No requests in this period.</p>'}
+
+    <h2>5. Outcomes</h2>
+    ${counts(s.outcomes, "Outcome")}
+
+    <h2>6. AI-agent tool calls: data-flow decisions</h2>
+    ${counts(s.tool_call_flow_decisions, "Decision")}
+
+    <h2>7. Where data can go</h2>
+    <table><tr><th>Provider</th><th>Type</th><th>Endpoint</th></tr>${(d.destinations || []).map(x => `<tr><td>${esc(x.provider)}</td><td>${esc(x.type)}</td><td>${esc(x.base_url || "default")}</td></tr>`).join("")}</table>
+    <p class="note">Personal data reaches these providers only in redacted form (placeholders), except types a policy explicitly allows.</p>
+
+    <h2>8. Controls configured</h2>
+    <table><tr><th>Policy</th><th>Settings</th></tr>${controls}</table>
+
+    <h2>9. Retention</h2>
+    ${kv([["Retention period", ret.retention_days > 0 ? ret.retention_days + " days" : "keep forever"],
+          ["Meets DPDP one-year minimum (Rules 6, 8(3))", ret.meets_dpdp_one_year_minimum ? '<span class="ok">Yes</span>' : '<span class="warn">No</span>'],
+          ["Last retention run", esc(ret.last_run || "not yet")], ["Oldest usage record", esc(ret.oldest_usage_record || "–")],
+          ["Erasures recorded in the audit chain", int((ret.erasures || []).length)]])}
+
+    <h2>10. Monitoring</h2>
+    ${kv([["Personal-data spikes (today)", (d.anomalies || []).length ? (d.anomalies.map(a => `<span class="warn">${esc(a.team)}: ${int(a.today)} vs ${a.daily_avg_7d.toFixed(1)}/day</span>`).join("<br>")) : '<span class="ok">None</span>'],
+          ["Name/address detector", det ? (det.up ? '<span class="ok">Up</span>' : '<span class="warn">DOWN</span>') + (det.fail_open_requests ? ` · <span class="warn">${int(det.fail_open_requests)} requests sent without name/address redaction since start</span>` : "") : "not configured"],
+          ["Identifier lookup (data-principal requests)", d.lookup.enabled ? "enabled (keyed fingerprints)" : "disabled"]])}
+    <p class="note">This report describes technical controls and their records. It does not by itself establish compliance with the DPDP Act, 2023 or the DPDP Rules, 2025.</p>`;
+}
+$("#load").onclick = load;
+$("#print").onclick = () => window.print();
+$("#key").addEventListener("keydown", e => { if (e.key === "Enter") load(); });
+if ($("#key").value) load();
+</script>
+</body>
+</html>

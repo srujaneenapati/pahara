@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pahara · cost dashboard</title>
+<style>
+  :root { --bg:#f7f7f5; --card:#fff; --ink:#1d1d1f; --muted:#6b6b70; --line:#e4e4e0; --accent:#2d6a4f; --save:#40916c; --warn:#b5651d; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#151517; --card:#1e1e21; --ink:#ececec; --muted:#9a9aa0; --line:#2c2c30; --accent:#74c69d; --save:#52b788; --warn:#e09f5a; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:20px 28px; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
+  h1 { font-size:18px; margin:0; font-weight:650; letter-spacing:-.01em; }
+  h1 span { color:var(--muted); font-weight:400; }
+  .grow { flex:1; }
+  input, select, button { font:inherit; padding:6px 10px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--ink); }
+  button { cursor:pointer; background:var(--accent); color:#fff; border:none; }
+  main { padding:24px 28px; max-width:1200px; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:12px; margin-bottom:24px; }
+  .kpi { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .kpi .v { font-size:24px; font-weight:650; font-variant-numeric:tabular-nums; }
+  .kpi .l { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  .kpi.save .v { color:var(--save); }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 18px; margin-bottom:18px; }
+  h2 { font-size:14px; margin:0 0 12px; font-weight:600; }
+  .bars { display:flex; align-items:flex-end; gap:3px; height:140px; border-bottom:1px solid var(--line); }
+  .bar { flex:1; max-width:48px; display:flex; flex-direction:column-reverse; min-width:4px; position:relative; }
+  .bar div:first-child { background:var(--accent); }
+  .bar div:last-child { background:var(--save); opacity:.55; }
+  .bar:hover::after { content:attr(data-tip); position:absolute; bottom:100%; left:50%; transform:translateX(-50%); white-space:pre; background:var(--ink); color:var(--bg); font-size:12px; padding:4px 8px; border-radius:4px; z-index:2; }
+  .legend { color:var(--muted); font-size:12px; margin-top:8px; display:flex; gap:14px; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; vertical-align:-1px; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:500; font-size:12px; }
+  td.n, th.n { text-align:right; }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+  @media (max-width: 800px) { .two { grid-template-columns:1fr; } }
+  .meter { height:6px; background:var(--line); border-radius:3px; overflow:hidden; }
+  .meter div { height:100%; background:var(--accent); }
+  .meter.over div { background:var(--warn); }
+  #msg { color:var(--warn); }
+  .empty { color:var(--muted); padding:30px 0; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Pahara <span>· cost &amp; safety</span></h1>
+  <div class="grow"></div>
+  <span id="msg"></span>
+  <select id="days"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select>
+  <input id="key" type="password" placeholder="admin key" autocomplete="off">
+  <button id="load">Load</button>
+  <a href="/admin/compliance/report" style="color:var(--accent);font-size:13px">Compliance report</a>
+</header>
+<main id="out"><p class="empty">Enter the admin key to load the numbers. The key stays in this browser tab only.</p></main>
+<script>
+const $ = s => document.querySelector(s);
+const usd = v => v >= 100 ? "$" + v.toFixed(0) : v >= 1 ? "$" + v.toFixed(2) : "$" + v.toFixed(4);
+const int = v => v.toLocaleString("en-IN");
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+try { $("#key").value = sessionStorage.getItem("paharaAdmin") || ""; } catch (e) {}
+
+function table(rows, label) {
+  if (!rows || !rows.length) return '<p class="empty">No requests yet.</p>';
+  return `<table><tr><th>${label}</th><th class="n">Requests</th><th class="n">Cache hits</th><th class="n">Spent</th><th class="n">Saved</th></tr>` +
+    rows.map(r => `<tr><td>${r.key === "-" ? '<span style="color:var(--muted)">none (blocked before a model)</span>' : esc(r.key)}</td><td class="n">${int(r.requests)}</td><td class="n">${int(r.cache_hits)}</td><td class="n">${usd(r.cost_usd)}</td><td class="n">${usd(r.saved_usd)}</td></tr>`).join("") + "</table>";
+}
+
+async function load() {
+  const key = $("#key").value.trim();
+  try { sessionStorage.setItem("paharaAdmin", key); } catch (e) {}
+  $("#msg").textContent = "";
+  const r = await fetch("/admin/stats?days=" + $("#days").value, { headers: { Authorization: "Bearer " + key } });
+  if (!r.ok) { $("#msg").textContent = r.status === 401 ? "Wrong admin key" : "Error " + r.status; return; }
+  const d = await r.json(), t = d.stats.totals;
+  const hits = t.exact_hits + t.semantic_hits;
+  const would = t.cost_usd + t.saved_usd;
+  const pct = would > 0 ? (100 * t.saved_usd / would) : 0;
+  const max = Math.max(1e-9, ...d.stats.by_day.map(x => x.cost_usd + x.saved_usd));
+  const bars = d.stats.by_day.map(x => `<div class="bar" data-tip="${x.key}\nspent ${usd(x.cost_usd)}\nsaved ${usd(x.saved_usd)}\n${x.requests} requests">
+      <div style="height:${140 * x.cost_usd / max}px"></div><div style="height:${140 * x.saved_usd / max}px"></div></div>`).join("");
+  const budgets = (d.budgets || []).filter(b => b.budget_usd > 0).map(b => {
+    const p = Math.min(100, 100 * b.spent_usd / b.budget_usd);
+    return `<tr><td>${esc(b.team)} <span style="color:var(--muted)">(${esc(b.key_id)})</span></td><td class="n">${usd(b.spent_usd)} / ${usd(b.budget_usd)}</td>
+      <td style="width:40%"><div class="meter ${p >= 90 ? "over" : ""}"><div style="width:${p}%"></div></div></td></tr>`;
+  }).join("");
+  const ml = d.ml_detector;
+  const mlBanner = ml && (!ml.up || ml.fail_open_requests > 0)
+    ? `<div style="background:var(--warn);color:#fff;padding:12px 16px;border-radius:10px;margin-bottom:18px">
+        <b>${ml.up ? "The name/address detector failed recently." : "The name/address detector is DOWN."}</b>
+        ${int(ml.fail_open_requests)} requests went out without name and address redaction (fail-open).
+        Last error: ${esc(ml.last_error || "")}${ml.last_failure ? " at " + esc(ml.last_failure) : ""}</div>` : "";
+  const anomalyBanner = (d.anomalies || []).map(a => `<div style="background:var(--warn);color:#fff;padding:12px 16px;border-radius:10px;margin-bottom:18px">
+      <b>Personal-data spike:</b> team ${esc(a.team)} sent ${int(a.today)} personal-data values today, against a 7-day daily average of ${a.daily_avg_7d.toFixed(1)}.</div>`).join("");
+  $("#out").innerHTML = mlBanner + anomalyBanner + `
+    <div class="kpis">
+      <div class="kpi"><div class="l">Requests</div><div class="v">${int(t.requests)}</div></div>
+      <div class="kpi"><div class="l">Spent</div><div class="v">${usd(t.cost_usd)}</div></div>
+      <div class="kpi save"><div class="l">Saved by cache</div><div class="v">${usd(t.saved_usd)}</div></div>
+      <div class="kpi save"><div class="l">Bill reduced by</div><div class="v">${pct.toFixed(1)}%</div></div>
+      <div class="kpi"><div class="l">Cache hits</div><div class="v">${int(hits)}</div></div>
+      <div class="kpi"><div class="l">PII redacted</div><div class="v">${int(t.pii_detections)}</div></div>
+      <div class="kpi"><div class="l">Blocked</div><div class="v">${int(t.blocked)}</div></div>
+      <div class="kpi"><div class="l">Avg latency</div><div class="v">${t.avg_latency_ms < 1 ? "&lt;1" : t.avg_latency_ms.toFixed(0)} ms</div></div>
+    </div>
+    <section><h2>Per day</h2>${d.stats.by_day.length ? `<div class="bars">${bars}</div>` : '<p class="empty">No requests yet.</p>'}
+      <div class="legend"><span><i style="background:var(--accent)"></i>spent</span><span><i style="background:var(--save);opacity:.55"></i>saved by cache</span></div></section>
+    <div class="two">
+      <section><h2>By team</h2>${table(d.stats.by_team, "Team")}</section>
+      <section><h2>By model that answered</h2>${table(d.stats.by_model, "Model")}</section>
+    </div>
+    <div class="two">
+      <section><h2>Outcomes</h2>${table(d.stats.outcomes, "Outcome")}</section>
+      <section><h2>Monthly budgets</h2>${budgets ? "<table>" + budgets + "</table>" : '<p class="empty">No budgets set.</p>'}</section>
+    </div>`;
+}
+$("#load").onclick = load;
+$("#days").addEventListener("change", () => { if ($("#key").value) load(); });
+$("#key").addEventListener("keydown", e => { if (e.key === "Enter") load(); });
+if ($("#key").value) load();
+</script>
+</body>
+</html>

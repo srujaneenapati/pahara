@@ -1,0 +1,22 @@
+# Gateway + ML detector. Train and export the models first (see ml/README.md), then:
+# (for the experimental semantic cache, add "--embed" to the ml service's command;
+#  the embedding model is downloaded on first start)
+#   docker compose -f docker-compose.yml -f docker-compose.ml.yml up -d --build
+services:
+  ml:
+    build:
+      context: .
+      dockerfile: ml/Dockerfile
+    volumes:
+      - ./ml/models:/models:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/healthz')"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+  pahara:
+    depends_on:
+      ml:
+        condition: service_healthy
+    volumes:
+      - ./deploy/pahara-ml.yaml:/etc/pahara/pahara.yaml:ro

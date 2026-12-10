@@ -1,0 +1,7 @@
+torch>=2.3
+transformers>=4.44
+# optional baselines for evaluate.py:
+# spacy, presidio-analyzer
+onnx
+onnxruntime
+scikit-learn>=1.3   # learned router (train_router.py, serve.py --router)

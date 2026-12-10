@@ -1,0 +1,18 @@
+# docker compose up -d --build
+# Then point any OpenAI SDK at http://localhost:8088/v1 with key pk-dev-support.
+# Host ports 8088/9091 avoid clashes with common local services.
+services:
+  pahara:
+    build: .
+    ports: ["8088:8080", "9091:9090"]
+    environment:
+      PAHARA_ADMIN_KEY: ${PAHARA_ADMIN_KEY:-change-me}
+      PAHARA_DATA_DIR: /data
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - ./pahara.example.yaml:/etc/pahara/pahara.yaml:ro
+      - pahara-data:/data
+    command: ["serve", "-config", "/etc/pahara/pahara.yaml"]
+volumes:
+  pahara-data: {}

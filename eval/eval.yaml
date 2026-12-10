@@ -1,0 +1,20 @@
+# Config for comparing placeholder styles on a local model.
+#   PAHARA_ADMIN_KEY=admin ./bin/pahara serve -config eval/eval.yaml
+#   python eval/placeholder_eval.py --models llama-local --keys pk-token pk-token-nonote pk-synthetic
+listen: ":8080"
+data_dir: "./data-eval"
+admin_key_env: PAHARA_ADMIN_KEY
+providers:
+  local: {type: openai, base_url: "http://localhost:11434/v1"}
+  mock: {type: mock}
+models:
+  - {name: llama-local, provider: local, upstream: llama3.2}
+  - {name: mock, provider: mock}
+keys:
+  - {id: token, key: pk-token, team: eval, policy: token}
+  - {id: token-nonote, key: pk-token-nonote, team: eval, policy: token_nonote}
+  - {id: synthetic, key: pk-synthetic, team: eval, policy: synthetic}
+policies:
+  token: {placeholder_style: token}
+  token_nonote: {placeholder_style: token, system_note: "off"}
+  synthetic: {placeholder_style: synthetic}

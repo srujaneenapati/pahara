@@ -1,0 +1,148 @@
+# For eval/system_eval.py: the deployed ML config, pointed at a local ml/serve.py.
+# Pahara gateway configuration.
+# Copy to pahara.yaml and edit. Apps point their OpenAI SDK at
+#   base_url = http://<gateway>:8080/v1   api_key = <a key from below>
+
+listen: ":8080"
+metrics_listen: ":9090"
+data_dir: "./data"
+admin_key_env: PAHARA_ADMIN_KEY      # for /admin/* endpoints
+
+# Name/address model service (docker-compose.ml.yml runs it as "ml").
+ml_detector:
+  url: http://127.0.0.1:8090        # ml/serve.py running on this machine
+  timeout_ms: 1000
+  fail_open: true         # model service down: continue with patterns only (true) or block (false)
+
+providers:
+  openai:
+    type: openai
+    api_key_env: OPENAI_API_KEY
+  anthropic:
+    type: anthropic
+    api_key_env: ANTHROPIC_API_KEY
+  local:                              # any OpenAI-compatible server: Ollama, vLLM, LM Studio
+    type: openai
+    base_url: http://localhost:11434/v1
+  mock:                               # echoes what the model received; no API key needed
+    type: mock
+
+# Prices are in USD per million tokens. Set them to your provider's current
+# list prices; they drive cost tracking and budgets.
+models:
+  - name: mock
+    provider: mock
+  - name: mock-large                # a second echo model, so routing can be demoed offline
+    provider: mock
+    input_per_mtok: 3.00
+    output_per_mtok: 15.00
+  - name: gpt-4o-mini
+    provider: openai
+    input_per_mtok: 0.15
+    output_per_mtok: 0.60
+    fallbacks: [claude-haiku]       # OpenAI down / overloaded / rate limited: answer from Anthropic
+  - name: claude-haiku
+    provider: anthropic
+    upstream: claude-haiku-5-5
+    input_per_mtok: 1.00
+    output_per_mtok: 5.00
+    fallbacks: [gpt-4o-mini]
+  - name: claude-sonnet
+    provider: anthropic
+    upstream: claude-sonnet-5-5
+    input_per_mtok: 3.00
+    output_per_mtok: 15.00
+    fallbacks: [claude-haiku]
+  - name: llama-local
+    provider: local
+    upstream: llama3.2
+
+# Virtual models: apps ask for "auto" and Pahara picks cheap or strong per
+# request (long inputs, code and multi-step reasoning go to strong). Override
+# per request with the header  X-Pahara-Route: strong|cheap
+routes:
+  - name: auto
+    cheap: gpt-4o-mini
+    strong: claude-sonnet
+    threshold: 0.35
+  - name: auto-mock
+    cheap: mock
+    strong: mock-large
+
+# Reply cache. Entries are keyed on and hold REDACTED text only ([[PAN_1]]),
+# so one entry serves every customer with their own data restored, and the
+# cache itself contains no personal data. Only temperature-0 requests are
+# cached unless cache_nondeterministic is true. Teams never share entries
+# (scope: team) unless scope: global.
+cache:
+  enabled: true
+  ttl_seconds: 86400
+  max_entries: 50000
+  # semantic:                       # EXPERIMENTAL: reuse answers for paraphrased questions
+  #   enabled: true                 # needs ml/serve.py --embed (see ml/eval_semantic.py first)
+  #   threshold: 0.90
+
+# One key per team or app. In production use key_sha256 (from `pahara new-key`)
+# instead of key, so the config file never contains usable keys.
+keys:
+  - id: support-bot
+    key: pk-dev-support            # dev only
+    team: customer-support
+    monthly_budget_usd: 50
+    policy: default
+    requests_per_minute: 600       # 0 or unset = unlimited
+    tokens_per_minute: 200000
+  - id: risk-analysts
+    key: pk-dev-risk
+    team: risk
+    monthly_budget_usd: 200
+    allowed_models: [claude-haiku, llama-local]
+    policy: strict
+
+# Actions per data type: redact (placeholder, restored in the reply),
+# mask (irreversible, keeps last 4), block (reject request), allow.
+# Types: AADHAAR PAN GSTIN UPI_ID IFSC PHONE EMAIL CARD PASSPORT VOTER_ID
+#        BANK_ACCOUNT IP_ADDRESS SECRET
+policies:
+  default:
+    ml: true                        # names and addresses, balanced mode (default)
+    default_action: redact
+    types:
+      SECRET: block
+      CARD: block
+    injection: flag                 # off | flag | block
+    # placeholder_style: synthetic # token ([[PAN_1]]) or synthetic (realistic fake values; best for small models)
+    # system_note: off             # "" = built-in note, off = none, or your own text
+    # AI agents: which personal data may flow into which tools. The model only
+    # sees placeholders, so Pahara knows what a tool call carries before
+    # restoring it. withhold = the tool gets "[[AADHAAR_1]]"; block = refuse.
+    tool_rules:
+      - tools: ["send_email", "*_email"]
+        deny: [AADHAAR, PAN, PATIENT_ID, DATE_OF_BIRTH, BANK_ACCOUNT]
+        unless_arg: {name: to, matches: "@sahyadribank\\.com$"}   # internal recipients are fine
+        action: withhold
+      - tools: ["post_to_slack", "send_whatsapp", "*_webhook"]
+        deny: ["*"]
+        action: block
+  strict:
+    no_cache: true                  # always ask the model fresh for this team
+    ml: true
+    ml_mode: high_recall            # banks/hospitals: catch more, over-redact more
+    default_action: redact
+    types:
+      SECRET: block
+      CARD: block
+      AADHAAR: block
+      BANK_ACCOUNT: block
+      PASSPORT: mask
+    injection: block
+    injection_threshold: 0.7
+
+# DPDP Rules 2025: processing logs kept for at least one year (Rules 6, 8(3)),
+# then erased. Audit records and usage rows hold no personal-data values.
+compliance:
+  retention_days: 365
+  lookup_key_env: PAHARA_LOOKUP_KEY   # set it (16+ chars) to answer "which requests involved my PAN?"
+  # alert_webhook: https://hooks.example.com/pahara   # POSTed when a team's personal-data volume spikes
+  anomaly_factor: 3
+  anomaly_min: 20
